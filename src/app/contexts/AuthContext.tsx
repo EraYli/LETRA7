@@ -91,15 +91,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const { data: perfil } = await supabase
       .from('perfiles')
-      .select('nombre_completo, tipo_usuario')
+      .select('nombre_completo, tipo_usuario, bloqueado')
       .eq('id', data.user.id)
       .single();
+
+    if (perfil?.bloqueado) {
+      await supabase.auth.signOut();
+      throw new Error('Esta cuenta ha sido bloqueada por el administrador.');
+    }
 
     const loggedUser: User = {
       id: data.user.id,
       name: perfil?.nombre_completo || data.user.email?.split('@')[0] || 'Usuario',
       email: data.user.email || '',
-      role: perfil?.tipo_usuario || 'niño',
+      role: (perfil?.tipo_usuario || 'niño') as UserRole,
     };
     setUser(loggedUser);
     localStorage.setItem('letrasaurio_user', JSON.stringify(loggedUser));

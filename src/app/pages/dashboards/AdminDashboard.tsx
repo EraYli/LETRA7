@@ -6,51 +6,60 @@ import DinoLettersBg from "../../components/DinoLettersBg";
 
 interface Nino { id: string; nombre_completo: string; fecha_registro: string; }
 interface Tutor { id: string; nombre_completo: string; fecha_registro: string; ninos: Nino[]; }
-interface Perfil { id: string; nombre_completo: string; tipo_usuario: string; fecha_registro: string; tutor_id: string | null; tutor?: { nombre_completo: string }; }
+interface Perfil { id: string; nombre_completo: string; tipo_usuario: string; fecha_registro: string; tutor_id: string | null; tutor?: { nombre_completo: string }; bloqueado?: boolean; }
 
 export default function AdminDashboard() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"tutores" | "users" | "content">("tutores");
+  const [activeTab, setActiveTab] = useState<"tutores" | "users">("tutores");
   const [perfiles, setPerfiles] = useState<Perfil[]>([]);
   const [tutores, setTutores] = useState<Tutor[]>([]);
   const [loading, setLoading] = useState(true);
+  const [confirmModal, setConfirmModal] = useState<{
+    show: boolean;
+    type: "block" | "unblock" | "delete";
+    userId: string;
+    userName: string;
+    userRole?: string;
+  } | null>(null);
 
   const handleLogout = () => { logout(); navigate("/"); };
 
+  const fetchData = async () => {
+    const { data, error } = await supabase
+      .from('perfiles')
+      .select('id, nombre_completo, tipo_usuario, fecha_registro, tutor_id, bloqueado')
+      .order('fecha_registro', { ascending: false });
+
+    if (!error && data) {
+      const perfilesConTutor: Perfil[] = await Promise.all(
+        data.map(async (p) => {
+          if (p.tutor_id) {
+            const { data: tutor } = await supabase.from('perfiles').select('nombre_completo').eq('id', p.tutor_id).single();
+            return { ...p, tutor: tutor ?? undefined };
+          }
+          return { ...p, tutor: undefined };
+        })
+      );
+      setPerfiles(perfilesConTutor);
+
+      const tutoresList = data.filter(p => p.tipo_usuario === 'tutor');
+      const ninos = data.filter(p => p.tipo_usuario === 'niño');
+      const tutoresConNinos: Tutor[] = tutoresList.map(tutor => ({
+        id: tutor.id,
+        nombre_completo: tutor.nombre_completo,
+        fecha_registro: tutor.fecha_registro,
+        ninos: ninos.filter(n => n.tutor_id === tutor.id).map(n => ({
+          id: n.id, nombre_completo: n.nombre_completo, fecha_registro: n.fecha_registro,
+        })),
+      }));
+      setTutores(tutoresConNinos);
+    }
+    setLoading(false);
+  };
+
   useEffect(() => {
-    const fetchData = async () => {
-      const { data, error } = await supabase
-        .from('perfiles')
-        .select('id, nombre_completo, tipo_usuario, fecha_registro, tutor_id')
-        .order('fecha_registro', { ascending: false });
-
-      if (!error && data) {
-        const perfilesConTutor: Perfil[] = await Promise.all(
-          data.map(async (p) => {
-            if (p.tutor_id) {
-              const { data: tutor } = await supabase.from('perfiles').select('nombre_completo').eq('id', p.tutor_id).single();
-              return { ...p, tutor: tutor ?? undefined };
-            }
-            return { ...p, tutor: undefined };
-          })
-        );
-        setPerfiles(perfilesConTutor);
-
-        const tutoresList = data.filter(p => p.tipo_usuario === 'tutor');
-        const ninos = data.filter(p => p.tipo_usuario === 'niño');
-        const tutoresConNinos: Tutor[] = tutoresList.map(tutor => ({
-          id: tutor.id,
-          nombre_completo: tutor.nombre_completo,
-          fecha_registro: tutor.fecha_registro,
-          ninos: ninos.filter(n => n.tutor_id === tutor.id).map(n => ({
-            id: n.id, nombre_completo: n.nombre_completo, fecha_registro: n.fecha_registro,
-          })),
-        }));
-        setTutores(tutoresConNinos);
-      }
-      setLoading(false);
-    };
+    setLoading(true);
     fetchData();
   }, []);
 
@@ -61,12 +70,97 @@ export default function AdminDashboard() {
     admins: perfiles.filter(p => p.tipo_usuario === 'admin').length,
   };
 
-  const content = [
-    { id: 1, title: "Módulo Letra A",          type: "Lección",    status: "Publicado", difficulty: "Básico"     },
-    { id: 2, title: "Desafío Sílabas MA-ME-MI", type: "Ejercicio",  status: "Publicado", difficulty: "Intermedio" },
-    { id: 3, title: "Módulo Letra R",           type: "Lección",    status: "Borrador",  difficulty: "Avanzado"   },
-    { id: 4, title: "Dictado Nivel 1",          type: "Evaluación", status: "Publicado", difficulty: "Básico"     },
-  ];
+  const handleBlockUser = (id: string, currentRole: string) => {
+    const userProfile = perfiles.find(p => p.id === id);
+    setConfirmModal({
+      show: true,
+      type: "block",
+      userId: id,
+      userName: userProfile?.nombre_completo || "Usuario",
+      userRole: currentRole
+    });
+  };
+
+  const handleUnblockUser = (id: string, currentRole: string) => {
+    const userProfile = perfiles.find(p => p.id === id);
+    setConfirmModal({
+      show: true,
+      type: "unblock",
+      userId: id,
+      userName: userProfile?.nombre_completo || "Usuario",
+      userRole: currentRole
+    });
+  };
+
+  const handleDeleteUser = (id: string, name: string) => {
+    setConfirmModal({
+      show: true,
+      type: "delete",
+      userId: id,
+      userName: name
+    });
+  };
+
+  const handleConfirmAction = async () => {
+    if (!confirmModal) return;
+    const { type, userId, userRole } = confirmModal;
+    setConfirmModal(null);
+    setLoading(true);
+
+    try {
+      if (type === 'delete') {
+        await supabase
+          .from('progreso_usuarios')
+          .delete()
+          .eq('usuario_id', userId);
+        
+        await supabase
+          .from('logros_medallas')
+          .delete()
+          .eq('usuario_id', userId);
+
+        const { data: delResult, error } = await supabase
+          .from('perfiles')
+          .delete()
+          .eq('id', userId)
+          .select();
+
+        if (error) throw error;
+        if (!delResult || delResult.length === 0) {
+          throw new Error("No se pudo eliminar el perfil. Por favor ejecuta el script de políticas SQL en Supabase.");
+        }
+      } else if (type === 'block') {
+        const { data: updateResult, error } = await supabase
+          .from('perfiles')
+          .update({ bloqueado: true })
+          .eq('id', userId)
+          .select();
+
+        if (error) throw error;
+        if (!updateResult || updateResult.length === 0) {
+          throw new Error("No se pudo bloquear el usuario. Por favor ejecuta el script de políticas SQL en Supabase.");
+        }
+      } else if (type === 'unblock') {
+        const { data: updateResult, error } = await supabase
+          .from('perfiles')
+          .update({ bloqueado: false })
+          .eq('id', userId)
+          .select();
+
+        if (error) throw error;
+        if (!updateResult || updateResult.length === 0) {
+          throw new Error("No se pudo desbloquear el usuario. Por favor ejecuta el script de políticas SQL en Supabase.");
+        }
+      }
+
+      await fetchData();
+    } catch (err) {
+      console.error("Error al ejecutar acción sobre el usuario:", err);
+      alert("Hubo un error al realizar la operación.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-[#c7f2a4] via-[#bae6fd] to-[#e9d5ff] relative overflow-hidden">
@@ -128,7 +222,6 @@ export default function AdminDashboard() {
             {[
               { key: "tutores", label: "👨‍👩‍👧 Tutores y Estudiantes" },
               { key: "users",   label: "👥 Todos los Usuarios"       },
-              { key: "content", label: "📝 Contenido Educativo"      },
             ].map(({ key, label }) => (
               <button key={key}
                 onClick={() => setActiveTab(key as any)}
@@ -208,6 +301,7 @@ export default function AdminDashboard() {
                       <th className="text-left py-4 px-4 font-bold text-gray-700">Rol</th>
                       <th className="text-left py-4 px-4 font-bold text-gray-700">Tutor asignado</th>
                       <th className="text-left py-4 px-4 font-bold text-gray-700">Fecha registro</th>
+                      <th className="text-left py-4 px-4 font-bold text-gray-700">Acciones</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -216,11 +310,13 @@ export default function AdminDashboard() {
                         <td className="py-4 px-4 font-semibold">{perfil.nombre_completo}</td>
                         <td className="py-4 px-4">
                           <span className={`px-3 py-1 rounded-full text-[0.85rem] font-bold ${
+                            perfil.bloqueado ? 'bg-red-100 text-red-700' :
                             perfil.tipo_usuario === 'niño'  ? 'bg-purple-100 text-purple-700' :
                             perfil.tipo_usuario === 'tutor' ? 'bg-blue-100 text-blue-700' :
                             'bg-yellow-100 text-yellow-700'
                           }`}>
-                            {perfil.tipo_usuario === 'niño' ? '🧒 Niño' : perfil.tipo_usuario === 'tutor' ? '👨‍👩‍👧 Tutor' : '👤 Admin'}
+                            {perfil.bloqueado ? `🚫 Bloqueado (${perfil.tipo_usuario})` :
+                             perfil.tipo_usuario === 'niño' ? '🧒 Niño' : perfil.tipo_usuario === 'tutor' ? '👨‍👩‍👧 Tutor' : '👤 Admin'}
                           </span>
                         </td>
                         <td className="py-4 px-4 font-semibold text-gray-600">
@@ -228,6 +324,33 @@ export default function AdminDashboard() {
                         </td>
                         <td className="py-4 px-4 font-semibold text-gray-600">
                           {new Date(perfil.fecha_registro).toLocaleDateString('es-MX')}
+                        </td>
+                        <td className="py-4 px-4 flex gap-2">
+                          {perfil.tipo_usuario !== 'admin' && (
+                            <>
+                              {perfil.bloqueado ? (
+                                <button
+                                  onClick={() => handleUnblockUser(perfil.id, perfil.tipo_usuario)}
+                                  className="bg-green-100 hover:bg-green-200 text-green-700 font-bold px-3 py-1.5 rounded-lg text-xs transition-all"
+                                >
+                                  🔓 Desbloquear
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={() => handleBlockUser(perfil.id, perfil.tipo_usuario)}
+                                  className="bg-orange-100 hover:bg-orange-200 text-orange-700 font-bold px-3 py-1.5 rounded-lg text-xs transition-all"
+                                >
+                                  🚫 Bloquear
+                                </button>
+                              )}
+                              <button
+                                onClick={() => handleDeleteUser(perfil.id, perfil.nombre_completo)}
+                                className="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-3 py-1.5 rounded-lg text-xs transition-all"
+                              >
+                                🗑️ Eliminar
+                              </button>
+                            </>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -237,38 +360,50 @@ export default function AdminDashboard() {
             )}
           </div>
         )}
+      </div>
 
-        {activeTab === "content" && (
-          <div className="bg-white rounded-[24px] p-8 shadow-[0_4px_20px_rgba(107,33,168,0.08)]">
-            <div className="flex items-center justify-between mb-6">
-              <h2 className="font-['Fredoka_One',cursive] text-[1.8rem] text-[#3B0764]">Contenido educativo</h2>
-              <button className="bg-[#16A34A] hover:bg-[#22C55E] text-white font-bold px-6 py-3 rounded-xl transition-all">
-                + Crear contenido
-              </button>
-            </div>
-            <div className="grid md:grid-cols-2 gap-4">
-              {content.map((item) => (
-                <div key={item.id} className="bg-[#FAF7F0] rounded-2xl p-6 hover:shadow-lg transition-shadow">
-                  <div className="flex items-start justify-between mb-3">
-                    <h3 className="font-['Fredoka_One',cursive] text-[1.3rem] text-[#6B21A8]">{item.title}</h3>
-                    <span className={`px-3 py-1 rounded-full text-[0.8rem] font-bold ${item.status === 'Publicado' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-700'}`}>
-                      {item.status}
-                    </span>
-                  </div>
-                  <div className="flex gap-2 mb-4">
-                    <span className="px-3 py-1 bg-blue-100 text-blue-700 rounded-full text-[0.85rem] font-bold">{item.type}</span>
-                    <span className="px-3 py-1 bg-purple-100 text-purple-700 rounded-full text-[0.85rem] font-bold">{item.difficulty}</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <button className="flex-1 bg-white hover:bg-gray-50 border-2 border-[#6B21A8] text-[#6B21A8] font-bold py-2 rounded-xl transition-all">✏️ Editar</button>
-                    <button className="flex-1 bg-[#6B21A8] hover:bg-[#7C3AED] text-white font-bold py-2 rounded-xl transition-all">👁️ Vista previa</button>
-                  </div>
-                </div>
-              ))}
+      {/* Confirm Modal */}
+      {confirmModal && confirmModal.show && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 px-4">
+          <div className="bg-white rounded-[24px] p-8 w-full max-w-md shadow-2xl border-2 border-[#6B21A8]/10 animate-in fade-in zoom-in-95 duration-200">
+            <div className="text-center">
+              <span className="text-[3.5rem] block mb-3">
+                {confirmModal.type === 'delete' ? '🗑️' : confirmModal.type === 'block' ? '🚫' : '🔓'}
+              </span>
+              <h3 className="font-['Fredoka_One',cursive] text-[1.6rem] text-[#3B0764] mb-3">
+                {confirmModal.type === 'delete' ? '¿Eliminar usuario?' : confirmModal.type === 'block' ? '¿Bloquear usuario?' : '¿Desbloquear usuario?'}
+              </h3>
+              <p className="text-gray-600 font-semibold mb-6">
+                {confirmModal.type === 'delete' ? (
+                  <>¿Estás seguro de que deseas eliminar permanentemente a <strong>{confirmModal.userName}</strong>? Esta acción no se puede deshacer.</>
+                ) : confirmModal.type === 'block' ? (
+                  <>¿Estás seguro de que deseas bloquear a <strong>{confirmModal.userName}</strong>? No podrá iniciar sesión ni acceder al sistema.</>
+                ) : (
+                  <>¿Deseas desbloquear a <strong>{confirmModal.userName}</strong> para permitirle acceder al sistema nuevamente?</>
+                )}
+              </p>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setConfirmModal(null)}
+                  className="flex-1 border-2 border-gray-300 text-gray-700 font-bold py-3 rounded-xl hover:bg-gray-50 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={handleConfirmAction}
+                  className={`flex-1 text-white font-bold py-3 rounded-xl transition-all shadow-md ${
+                    confirmModal.type === 'delete' ? 'bg-[#EF4444] hover:bg-[#DC2626]' :
+                    confirmModal.type === 'block' ? 'bg-[#F97316] hover:bg-[#EA580C]' :
+                    'bg-[#16A34A] hover:bg-[#15803D]'
+                  }`}
+                >
+                  {confirmModal.type === 'delete' ? 'Sí, eliminar' : confirmModal.type === 'block' ? 'Sí, bloquear' : 'Sí, desbloquear'}
+                </button>
+              </div>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
